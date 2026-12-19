@@ -1,0 +1,13 @@
+cache/
+out/
+state/
+sample_data/
+tests/
+k8s/
+.git/
+.venv/
+venv/
+__pycache__/
+config.yaml
+config.local-test.yaml
+.env

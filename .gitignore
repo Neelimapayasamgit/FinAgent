@@ -1,0 +1,26 @@
+# runtime data
+cache/
+out/
+state/
+sample_data/
+*.db
+
+# local config may hold account names / emails; commit config.example.yaml instead
+config.yaml
+.env
+*.pem
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Google service-account keys
+*-sa.json
+sa.json
+
+# stray report files
+finagent/*.xlsx
+*.eml

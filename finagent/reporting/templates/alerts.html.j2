@@ -1,0 +1,26 @@
+{% extends "_base.html.j2" %}
+{% block content %}
+<div class="card">
+  <div class="muted">finAgent · {{ heading_kicker }}</div>
+  <h1>{{ heading }}</h1>
+  <p class="muted" style="margin:4px 0 0">{{ asof|dfmt }}</p>
+</div>
+{% for a in alerts %}
+<div class="card">
+  <span class="pill {{ a.severity }}">{{ a.severity }}</span>
+  <h2 style="margin-top:8px">{{ a.title }}</h2>
+  <p style="margin:0">{{ a.body }}</p>
+  {% set c = a.details.get('commitment') %}
+  {% if c %}
+  <table style="margin-top:10px">
+    <tr><td class="muted">Account</td><td>{{ c.account_name }} ({{ c.account_id }})</td></tr>
+    <tr><td class="muted">Region</td><td>{{ c.region or '–' }}</td></tr>
+    <tr><td class="muted">Term</td><td>{{ c.start_date|dfmt }} → {{ c.end_date|dfmt }}</td></tr>
+    <tr><td class="muted">Utilization</td><td>{{ c.utilization_pct|pct }} (window) · {{ c.utilization_mtd_pct|pct }} (month to date)</td></tr>
+    <tr><td class="muted">Commitment</td><td>{{ c.commitment_monthly|money }}/month</td></tr>
+    <tr><td class="muted">ID</td><td style="font-family:monospace;font-size:11px;word-break:break-all">{{ c.id }}</td></tr>
+  </table>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

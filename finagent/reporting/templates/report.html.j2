@@ -1,0 +1,116 @@
+{% extends "_base.html.j2" %}
+{% macro delta(v, pctv) -%}
+  {%- if v is not none -%}<span class="{{ 'up' if v > 0 else 'down' }}">{{ '+' if v > 0 else '' }}{{ v|money }}{% if pctv is not none %} ({{ pctv|pct(true) }}){% endif %}</span>{%- endif -%}
+{%- endmacro %}
+{% block content %}
+{% for w in warnings %}<div class="banner">⚠ {{ w }}</div>{% endfor %}
+
+<div class="card">
+  <div class="muted">{{ kind }} cloud cost report</div>
+  <h1>{{ period_label }}</h1>
+  <table class="kpi" style="margin-top:12px"><tr>
+    <td><div class="l">Total spend</div><div class="v">{{ s.total|money }}</div>
+        <div class="muted">vs {{ s.prev_total|money }} prev · {{ delta(s.change, s.change_pct) }}</div></td>
+    {% if mtd %}
+    <td><div class="l">Month to date</div><div class="v">{{ mtd.mtd|money }}</div>
+        <div class="muted">forecast {{ mtd.forecast|money }}{% if mtd.budget %} · budget {{ mtd.budget|money }} ({{ (mtd.forecast / mtd.budget * 100)|pct }}){% endif %}</div></td>
+    {% endif %}
+    <td><div class="l">Commitment savings</div><div class="v">{{ s.commitment_savings|money }}</div>
+        <div class="muted">SP + RI vs on-demand</div></td>
+  </tr></table>
+  {% if narrative %}<ul style="margin-top:12px">{% for line in narrative %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+</div>
+
+{% if charts.trend %}<div class="card"><h2>{{ trend_title }}</h2><img src="cid:trend" alt="cost trend"></div>{% endif %}
+
+<div class="card">
+  <h2>Spend by account</h2>
+  <table><tr><th>Account</th><th class="n">Cost</th><th class="n">Prev</th><th class="n">Change</th><th class="n">Share</th></tr>
+  {% for r in s.by_account %}<tr><td>{{ r.account_name }}{% if r.account_name != r.account_id %} <span class="muted">{{ r.account_id }}</span>{% endif %}{% if multi_cloud %} <span class="muted">{{ r.cloud|upper }}</span>{% endif %}</td>
+    <td class="n">{{ r.cost|money }}</td><td class="n muted">{{ r.prev_cost|money }}</td><td class="n">{{ delta(r.change, r.change_pct) }}</td><td class="n muted">{{ r.share_pct|pct }}</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>Top services</h2>
+  {% if charts.services %}<img src="cid:services" alt="top services" style="margin-bottom:8px">{% endif %}
+  <table><tr><th>Service</th><th class="n">Cost</th><th class="n">Change</th></tr>
+  {% for r in s.by_service %}<tr><td>{{ r.service }}{% if multi_cloud %} <span class="muted">{{ r.cloud|upper }}</span>{% endif %}</td><td class="n">{{ r.cost|money }}</td><td class="n">{{ delta(r.change, r.change_pct) }}</td></tr>{% endfor %}
+  </table>
+</div>
+
+{% if s.movers_up or s.movers_down %}
+<div class="card">
+  <h2>Biggest movers</h2>
+  <table><tr><th>Account · Service</th><th class="n">Now</th><th class="n">Before</th><th class="n">Change</th></tr>
+  {% for r in s.movers_up[:6] %}<tr><td>{{ r.account_name }} · {{ r.service }}</td><td class="n">{{ r.cost|money }}</td><td class="n muted">{{ r.prev_cost|money }}</td><td class="n">{{ delta(r.change, r.change_pct) }}</td></tr>{% endfor %}
+  {% for r in s.movers_down[:4] %}<tr><td>{{ r.account_name }} · {{ r.service }}</td><td class="n">{{ r.cost|money }}</td><td class="n muted">{{ r.prev_cost|money }}</td><td class="n">{{ delta(r.change, r.change_pct) }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+
+{% if spikes %}
+<div class="card">
+  <h2>Cost spikes</h2>
+  <table><tr><th>Date</th><th>Account · Service</th><th class="n">Cost</th><th class="n">Baseline/day</th></tr>
+  {% for x in spikes[:10] %}<tr><td>{{ x.date|dfmt('%d %b') }}</td><td>{{ x.account_name }} · {{ x.service }}</td><td class="n">{{ x.cost|money }}</td><td class="n muted">{{ x.baseline|money }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Savings Plans &amp; Reserved Instances</h2>
+  {% if coverage %}<p class="muted" style="margin:0 0 8px">Coverage (last {{ window_days }} days):
+    {% for k, v in coverage.items() %}<b>{{ k }}</b> {{ v|pct }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+  {% if commitments %}
+  <table><tr><th>Commitment</th><th>Account</th><th class="n">Utilization</th><th class="n">Savings/mo</th><th class="n">Expires</th></tr>
+  {% for c in commitments %}
+    <tr><td>{{ c.kind|replace('ReservedInstance','RI')|replace('SavingsPlan','SP') }} · {{ c.service }}<br><span class="muted">{{ c.description }}{% if c.region %} · {{ c.region }}{% endif %}</span></td>
+      <td>{{ c.account_name or c.account_id }}</td>
+      <td class="n">{% if c.utilization_pct is not none %}<span class="pill {{ 'CRITICAL' if c.utilization_pct < crit else ('WARNING' if c.utilization_pct < warn else 'OK') }}">{{ c.utilization_pct|pct }}</span>{% else %}–{% endif %}</td>
+      <td class="n">{{ c.monthly_savings_est|money }}</td>
+      <td class="n">{{ c.end_date|dfmt('%d %b %Y') }}{% if c.days_left is not none %}<br><span class="{{ 'up' if c.days_left <= 30 else 'muted' }}">{{ c.days_left }} days</span>{% endif %}</td></tr>
+  {% endfor %}
+  </table>
+  {% else %}<p class="muted">No active Savings Plans or Reserved Instances found.</p>{% endif %}
+</div>
+
+{% if unused %}
+<div class="card">
+  <h2>Unused resources ({{ unused_count }})</h2>
+  <p class="muted" style="margin:0 0 8px">Found by scanning every linked account. About <b>{{ unused_total|money }}/month</b> can be removed.
+    Costs come from the CUR (last 30 days); <i>est.</i> marks list-price estimates. Commands are suggestions; review before running.</p>
+  <table><tr><th>Resource</th><th>Account · Region</th><th class="n">Cost/mo</th></tr>
+  {% for u in unused %}<tr><td><b>{{ u.service }} {{ u.resource_type }}</b> {{ u.name or u.resource_id }}{% if u.name and u.name != u.resource_id %} <span class="muted">{{ u.resource_id }}</span>{% endif %}<br>
+      <span class="muted">{{ u.reason }}</span><br><code style="font-size:11px;color:#374151;word-break:break-all">{{ u.command }}</code></td>
+    <td>{{ u.account_name }}<br><span class="muted">{{ u.region }}</span></td>
+    <td class="n">{% if u.monthly_cost is not none %}{{ u.monthly_cost|money }}{% if u.cost_source == 'estimate' %} <span class="muted">est.</span>{% endif %}{% else %}<span class="muted">–</span>{% endif %}</td></tr>{% endfor %}
+  </table>
+  {% if unused_count > unused|length %}<p class="muted">Showing {{ unused|length }} of {{ unused_count }}; the full list is in unused_resources.csv.</p>{% endif %}
+</div>
+{% endif %}
+
+{% if recs %}
+<div class="card">
+  <h2>Savings recommendations</h2>
+  {% if recs_total %}<p class="muted" style="margin:0 0 8px">Estimated up to <b>{{ recs_total|money }}/month</b> from the items with an estimate (not fully additive: rightsizing reduces the commitment you need).</p>{% endif %}
+  <table><tr><th>Recommendation</th><th class="n">Est. savings/mo</th></tr>
+  {% for r in recs %}<tr><td><b>{{ r.title }}</b><br><span class="muted">{{ r.description }}{% if r.source != 'heuristic' %} · source: {{ r.source|replace('_',' ') }}{% endif %}</span></td>
+     <td class="n">{% if r.estimated_monthly_savings is not none %}{{ r.estimated_monthly_savings|money }}{% else %}<span class="muted">review</span>{% endif %}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+
+{% if s.by_tag %}
+<div class="card">
+  <h2>Showback by tag</h2>
+  {% for key, rows in s.by_tag.items() %}
+  <p class="muted" style="margin:6px 0 2px"><b>{{ key }}</b></p>
+  <table>{% for r in rows %}<tr><td>{{ r['tag_' ~ key] }}</td><td class="n">{{ r.cost|money }}</td><td class="n muted">{{ r.share_pct|pct }}</td></tr>{% endfor %}</table>
+  {% endfor %}
+  {% if s.untagged_pct %}<p class="muted">Untagged usage: {{ s.untagged_cost|money }} ({{ s.untagged_pct|pct }} of usage).</p>{% endif %}
+</div>
+{% endif %}
+
+{% if charts.monthly %}<div class="card"><h2>Last 6 months</h2><img src="cid:monthly" alt="monthly trend"></div>{% endif %}
+{% endblock %}

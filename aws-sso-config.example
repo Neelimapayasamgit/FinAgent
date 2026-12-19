@@ -1,0 +1,22 @@
+# Paste into %USERPROFILE%\.aws\config (Windows) or ~/.aws/config, then fill the two <...> values.
+# Or run `aws configure sso` and answer: session name finagent-sso, the start URL, region,
+# pick the management account <management-account-id> and the finAgent permission set, profile name finagent.
+#
+# Then once per day (SSO sessions expire):
+#   aws sso login --profile finagent        (opens the browser: sign in as the finAgent SSO user)
+#   python -m finagent.main discover
+#
+# The agent reads the management account through this profile and gets the SAME permission set in
+# every linked account from the cached SSO login (resource_scan.sso in config.yaml). No keys needed.
+
+[sso-session finagent-sso]
+sso_start_url = https://<your-sso-portal>.awsapps.com/start
+sso_region = <us-east-1>                                     # region where IAM Identity Center is enabled
+sso_registration_scopes = sso:account:access
+
+[profile finagent]
+sso_session = finagent-sso
+sso_account_id = <management-account-id>
+sso_role_name = <PermissionSetName>                          # the permission set assigned to the finAgent SSO user
+region = us-east-1
+output = json

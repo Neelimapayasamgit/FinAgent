@@ -1,0 +1,148 @@
+# finAgent configuration. Copy to config.yaml and edit.
+# Secrets (AWS keys, SMTP password) come from environment variables, never this file.
+
+reporting_currency: USD
+timezone: Asia/Kolkata             # any IANA time zone, e.g. UTC, Europe/London, America/New_York
+
+aws:
+  enabled: true
+  region: us-east-1
+  # The CUR / Data Export bucket in the management (payer) account.
+  # The payer CUR already contains line items for ALL linked (child) accounts,
+  # including RIs bought in child accounts (RDS, ElastiCache, ...).
+  cur:
+    source: s3                     # s3 | local  (local = a folder of downloaded files, for testing)
+    bucket: <your-cur-bucket>
+    prefix: ""                     # leave empty to auto-discover the export under the bucket
+    local_path: ./sample_data/cur  # used when source = local
+  # Cost Explorer gives org-wide SP/RI utilization, expiry dates and purchase
+  # recommendations from the payer account. Each request costs $0.01.
+  use_cost_explorer: true
+  use_compute_optimizer: false     # needs org-level Compute Optimizer opt-in
+  # Friendly names for linked accounts (optional; CUR 2.0 already carries names).
+  account_names: {}
+  #   "111111111111": management
+  #   "222222222222": data-platform
+  # Tag keys used for showback (as user tags, without the "user:" prefix).
+  tag_keys: [team, env, project]
+
+# Unused / idle resource scan across ALL linked accounts (live AWS APIs, read-only).
+# finAgent assumes `role_name` in each child account - deploy k8s/child-account-role.yaml
+# with a StackSet first. The management account is scanned with finAgent's own credentials.
+resource_scan:
+  enabled: true
+  role_name: FinAgentReadOnly
+  external_id: ""
+  accounts: []                     # empty = every ACTIVE account in the Organization
+  exclude_accounts: []
+  # Laptop runs with AWS SSO: one `aws sso login --profile finagent` covers ALL accounts
+  # (the SSO permission set exists in every account). Leave profile empty on Kubernetes.
+  sso:
+    profile: ""                    # e.g. finagent; AWS CLI SSO profile name (see aws-sso-config.example)
+    role_name: ""                  # empty = the profile's sso_role_name (the permission set name)
+  # Alternative: one AWS CLI profile per linked account instead of
+  # the FinAgentReadOnly role (run `aws sso login --profile <name>` first).
+  profiles: {}
+  #   "123456789012": prod-readonly
+  regions: auto                    # auto = regions with spend on scanned services in the last 30 days; or a list
+  exclude_regions: []              # e.g. SCP-blocked regions: [ap-northeast-3, us-west-1, sa-east-1, ca-central-1, eu-north-1, ap-northeast-2]
+  lookback_days: 14                # CloudWatch window for "idle"
+  idle_cpu_pct: 2                  # running EC2 with max CPU below this AND tiny network = idle
+  stopped_days: 14                 # stopped EC2 older than this
+  unattached_min_days: 7           # ignore EBS volumes detached/created very recently
+  snapshot_age_days: 90            # orphaned snapshots older than this
+  log_group_min_gb: 50             # never-expiring log groups bigger than this
+  include_lambda: false            # true lists never-invoked Lambdas; noisy with Control Tower (~1,200 $0 functions)
+  disabled_checks: []              # any of: ebs, ec2, eip, elb, nat, rds, elasticache, dynamodb, lambda, logs
+  ignore_tag: {key: "finagent:ignore", value: "true"}   # tag a resource to exclude it
+
+gcp:
+  enabled: false                   # turn on once the GCP billing export lands in S3
+  source: s3                       # s3 | local
+  bucket: ""
+  prefix: gcp-billing/
+  local_path: ./sample_data/gcp
+
+budgets:
+  monthly_total: 0                 # 0 = no budget alerts
+  per_cloud: {}                    # { aws: 40000, gcp: 10000 }
+  per_account: {}                  # { "111111111111": 25000 }
+  alert_thresholds_pct: [50, 80, 100]
+
+commitments:
+  utilization:
+    warning_pct: 90
+    critical_pct: 80
+    evaluation_window_days: 7
+  coverage:
+    target_pct: 80
+  expiry_reminder_days: [90, 60, 30, 14, 7, 1]
+
+anomalies:
+  daily_spike_pct: 30
+  min_abs_increase: 50
+  baseline_days: 14
+
+recommendations:
+  min_monthly_savings: 25
+  sp_term: ONE_YEAR                # ONE_YEAR | THREE_YEARS
+  sp_payment_option: NO_UPFRONT    # NO_UPFRONT | PARTIAL_UPFRONT | ALL_UPFRONT
+  lookback_days: THIRTY_DAYS       # SEVEN_DAYS | THIRTY_DAYS | SIXTY_DAYS
+
+# Google Chat: weekly + monthly summary cards posted to a Chat space (incoming webhook).
+# Put the webhook URL in an environment variable (never in this file):
+#   PowerShell (persists for scheduled tasks):  setx FINAGENT_GCHAT_WEBHOOK "https://chat.googleapis.com/v1/spaces/..."
+#   Kubernetes: secret finagent-secrets, key FINAGENT_GCHAT_WEBHOOK
+notify:
+  google_chat:
+    enabled: false                 # true to post (runs with --dry-run never post; they write out/*_googlechat.json)
+    webhook_url_env: FINAGENT_GCHAT_WEBHOOK
+    post_weekly: true              # run --job weekly  -> weekly leadership card
+    post_monthly: true             # run --job dashboard -> monthly card
+    thread_per_report: true        # weekly cards in one thread per year, monthly in another
+  publish:                         # where the reports go so the Chat card can link them (webhooks can't attach files)
+    subfolders: true               # each run in its own folder: 2026-12-19_monthly, 2026-12-15_weekly
+    pdf: true                      # with Google Drive: also save a PDF (Drive previews PDF, not HTML) - uses Edge/Chrome
+    # Laptop with Google Drive for desktop (no credentials): copy into a synced folder, card links the folder
+    drive_folder: {}               # {path: "G:\\Shared drives\\FinOps\\finAgent reports", url: "https://drive.google.com/drive/folders/<folder-id>"}
+    # Kubernetes/servers: service account uploads to a Shared drive folder, card links each file
+    drive_api: {}                  # {folder_id: "<folder-id>", credentials_env: GOOGLE_APPLICATION_CREDENTIALS}
+    link_base_url: ""              # or: an intranet URL where out/ is served
+    s3: {}                         # or: {bucket: my-reports-bucket, prefix: finagent/, public_base_url: ""}  (needs s3:PutObject)
+
+email:
+  enabled: false                   # false = never send email (reports are only written to output_dir)
+  provider: ses                    # ses | smtp
+  from: finops@example.com
+  ses_region: us-east-1
+  smtp:
+    host: smtp.office365.com
+    port: 587
+    username_env: FINAGENT_SMTP_USER
+    password_env: FINAGENT_SMTP_PASSWORD
+  recipients:
+    weekly: [team@example.com]
+    monthly: [team@example.com]
+    alerts: [team@example.com]
+    reminders: [team@example.com]
+
+# Leadership dashboard (run --job dashboard): one self-contained HTML page + JSON snapshot in output_dir.
+dashboard:
+  title: Cloud Cost & Commitments
+  organization: "<Your Org>"      # shown in the dashboard and Chat card titles
+  email: false                     # true = also email it to the `monthly` recipients when not --dry-run
+
+# Saved monthly aggregates for the 6-month history. Closed months are reused and only
+# rebuilt when AWS changes their CUR files, so history runs download just the new months.
+history_store:
+  backend: local                   # local | s3
+  path: ./cache/aggregates         # on Kubernetes: /data/cache/aggregates (PVC)
+  s3_bucket: ""                    # for backend s3 (stateless pods); needs s3:GetObject/PutObject
+  s3_prefix: finagent/aggregates/
+
+state:
+  backend: sqlite                  # sqlite | dynamodb
+  sqlite_path: ./state/finagent.db
+  dynamodb_table: finagent-state
+
+output_dir: ./out                  # dry-run reports are written here

@@ -1,0 +1,24 @@
+[project]
+name = "finagent"
+version = "0.1.0"
+description = "Cloud cost monitoring agent: CUR analysis, SP/RI monitoring, savings recommendations, email reports"
+requires-python = ">=3.11"
+dependencies = [
+  "boto3>=1.42", "duckdb>=1.1", "pandas>=2.1", "pyarrow>=15",
+  "jinja2>=3.1", "matplotlib>=3.8", "pyyaml>=6", "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[project.scripts]
+finagent = "finagent.main:main"
+
+[tool.setuptools.packages.find]
+include = ["finagent*"]
+
+[tool.setuptools.package-data]
+finagent = ["reporting/templates/*.j2"]
+
+[tool.ruff]
+line-length = 160

@@ -1,0 +1,13 @@
+aws:
+  cur: {source: local, local_path: ./sample_data/cur}
+  use_cost_explorer: false
+  tag_keys: [team, env]
+budgets:
+  monthly_total: 6000
+  per_account: {"300000000003": 1500}
+state: {backend: sqlite, sqlite_path: ./state/sample.db}
+email:
+  from: finops@example.com
+  recipients: {weekly: [team@example.com], monthly: [team@example.com], alerts: [team@example.com], reminders: [team@example.com]}
+output_dir: ./out
+resource_scan: {enabled: false}   # live AWS scan; off for the offline sample

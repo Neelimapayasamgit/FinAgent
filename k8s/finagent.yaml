@@ -1,0 +1,210 @@
+# finAgent on Kubernetes: 3 CronJobs sharing one image, one ConfigMap, one PVC.
+# Apply:  kubectl apply -f k8s/finagent.yaml
+# Test now: kubectl -n finagent create job --from=cronjob/finagent-daily finagent-manual-1
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: finagent
+---
+# AWS access
+#   EKS: use IRSA / EKS Pod Identity - annotate with a role in the MANAGEMENT account
+#        (or a role it can assume) that has the policy in k8s/iam-policy.json.
+#   Non-EKS: delete the annotation and create the `finagent-aws` secret (see below);
+#        boto3 picks up AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY from env.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: finagent
+  namespace: finagent
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::<MANAGEMENT_ACCOUNT_ID>:role/finagent-readonly
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: finagent-config
+  namespace: finagent
+data:
+  config.yaml: |
+    reporting_currency: USD
+    timezone: Asia/Kolkata
+    aws:
+      region: us-east-1
+      cur:
+        source: s3
+        bucket: <your-cur-bucket>
+        prefix: ""
+      use_cost_explorer: true
+      tag_keys: [team, env, project]
+    resource_scan:
+      enabled: true
+      role_name: FinAgentReadOnly
+      regions: auto
+    gcp:
+      enabled: false
+    budgets:
+      monthly_total: 0
+    commitments:
+      utilization: {warning_pct: 90, critical_pct: 80, evaluation_window_days: 7}
+      coverage: {target_pct: 80}
+      expiry_reminder_days: [90, 60, 30, 14, 7, 1]
+    notify:
+      google_chat: {enabled: true, webhook_url_env: FINAGENT_GCHAT_WEBHOOK, post_weekly: true, post_monthly: true}
+      publish:
+        # Google Drive via a service account (JSON key mounted from secret finagent-google, see below)
+        drive_api: {folder_id: "<shared-drive-folder-id>", credentials_env: GOOGLE_APPLICATION_CREDENTIALS}
+        pdf: false                 # the slim image has no browser; set true if you add chromium to the image
+    email:
+      enabled: false
+      provider: ses
+      from: finops@example.com
+      ses_region: us-east-1
+      recipients:
+        weekly: [team@example.com]
+        monthly: [team@example.com]
+        alerts: [team@example.com]
+        reminders: [team@example.com]
+    history_store:
+      backend: local
+      path: /data/cache/aggregates
+    state:
+      backend: sqlite
+      sqlite_path: /data/state/finagent.db
+    output_dir: /data/out
+---
+# Google Drive service account key (for notify.publish.drive_api):
+# kubectl -n finagent create secret generic finagent-google --from-file=sa.json=./finagent-drive-sa.json
+#   (mounted at /etc/finagent-google; GOOGLE_APPLICATION_CREDENTIALS points to it in every CronJob)
+# Google Chat webhook (required for Chat posts):
+# kubectl -n finagent create secret generic finagent-secrets --from-literal=FINAGENT_GCHAT_WEBHOOK='https://chat.googleapis.com/v1/spaces/...'
+#
+# Optional (non-EKS clusters / SMTP). Prefer an external secret manager in production.
+# kubectl -n finagent create secret generic finagent-aws \
+#   --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=... \
+#   --from-literal=FINAGENT_SMTP_USER=... --from-literal=FINAGENT_SMTP_PASSWORD=...
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: finagent-data
+  namespace: finagent
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi   # CUR file cache + alert state; size ~3x one month of CUR
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: finagent-daily
+  namespace: finagent
+spec:
+  schedule: "30 8 * * *"          # 08:30 IST every day: commitment/budget/anomaly alerts + expiry reminders
+  timeZone: Asia/Kolkata
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          serviceAccountName: finagent
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          containers:
+            - name: finagent
+              image: <REGISTRY>/finagent:0.1.0
+              imagePullPolicy: IfNotPresent
+              args: ["--config", "/etc/finagent/config.yaml", "run", "--job", "daily"]
+              env:
+                - {name: FINAGENT_LOG_FORMAT, value: json}
+                - {name: GOOGLE_APPLICATION_CREDENTIALS, value: /etc/finagent-google/sa.json}
+              envFrom:
+                - secretRef: {name: finagent-aws, optional: true}
+                - secretRef: {name: finagent-secrets, optional: true}
+              resources:
+                requests: {cpu: 500m, memory: 1Gi}
+                limits: {cpu: "2", memory: 4Gi}   # raise memory for very large CURs
+              volumeMounts:
+                - {name: config, mountPath: /etc/finagent, readOnly: true}
+                - {name: data, mountPath: /data}
+                - {name: google, mountPath: /etc/finagent-google, readOnly: true}
+          volumes:
+            - name: config
+              configMap: {name: finagent-config}
+            - name: data
+              persistentVolumeClaim: {claimName: finagent-data}
+            - name: google
+              secret: {secretName: finagent-google, optional: true}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: finagent-weekly
+  namespace: finagent
+spec:
+  schedule: "0 9 * * 2"           # Tuesday 09:00 IST: by then the CUR contains the full previous Mon-Sun week
+  timeZone: Asia/Kolkata
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          serviceAccountName: finagent
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          containers:
+            - name: finagent
+              image: <REGISTRY>/finagent:0.1.0
+              args: ["--config", "/etc/finagent/config.yaml", "run", "--job", "weekly"]
+              env: [{name: FINAGENT_LOG_FORMAT, value: json}, {name: GOOGLE_APPLICATION_CREDENTIALS, value: /etc/finagent-google/sa.json}]
+              envFrom: [{secretRef: {name: finagent-aws, optional: true}}, {secretRef: {name: finagent-secrets, optional: true}}]
+              resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "2", memory: 4Gi}}
+              volumeMounts:
+                - {name: config, mountPath: /etc/finagent, readOnly: true}
+                - {name: data, mountPath: /data}
+                - {name: google, mountPath: /etc/finagent-google, readOnly: true}
+          volumes:
+            - {name: config, configMap: {name: finagent-config}}
+            - {name: data, persistentVolumeClaim: {claimName: finagent-data}}
+            - {name: google, secret: {secretName: finagent-google, optional: true}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: finagent-monthly
+  namespace: finagent
+spec:
+  schedule: "0 9 3 * *"           # 3rd of the month 09:00 IST: AWS keeps adjusting month-end data for ~2 days
+  timeZone: Asia/Kolkata
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 5400
+      template:
+        spec:
+          serviceAccountName: finagent
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          containers:
+            - name: finagent
+              image: <REGISTRY>/finagent:0.1.0
+              args: ["--config", "/etc/finagent/config.yaml", "run", "--job", "monthly,history,dashboard"]   # email report + 6-month Excel + dashboard / Chat card
+              env: [{name: FINAGENT_LOG_FORMAT, value: json}, {name: GOOGLE_APPLICATION_CREDENTIALS, value: /etc/finagent-google/sa.json}]
+              envFrom: [{secretRef: {name: finagent-aws, optional: true}}, {secretRef: {name: finagent-secrets, optional: true}}]
+              resources: {requests: {cpu: "1", memory: 2Gi}, limits: {cpu: "2", memory: 6Gi}}
+              volumeMounts:
+                - {name: config, mountPath: /etc/finagent, readOnly: true}
+                - {name: data, mountPath: /data}
+                - {name: google, mountPath: /etc/finagent-google, readOnly: true}
+          volumes:
+            - {name: config, configMap: {name: finagent-config}}
+            - {name: data, persistentVolumeClaim: {claimName: finagent-data}}
+            - {name: google, secret: {secretName: finagent-google, optional: true}}

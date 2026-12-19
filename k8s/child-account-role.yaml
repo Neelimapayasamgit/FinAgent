@@ -1,0 +1,74 @@
+# CloudFormation template: read-only role that finAgent assumes in each linked account
+# to scan for unused resources. Deploy to all member accounts at once with a
+# service-managed StackSet from the management account:
+#
+#   aws cloudformation create-stack-set --stack-set-name finagent-readonly \
+#     --template-body file://k8s/child-account-role.yaml \
+#     --parameters ParameterKey=ManagementAccountId,ParameterValue=<management-account-id> \
+#                  ParameterKey=ScannerRoleName,ParameterValue=finagent-readonly \
+#     --permission-model SERVICE_MANAGED --auto-deployment Enabled=true,RetainStacksOnAccountRemoval=false \
+#     --capabilities CAPABILITY_NAMED_IAM
+#   aws cloudformation create-stack-instances --stack-set-name finagent-readonly \
+#     --deployment-targets OrganizationalUnitIds=<root-or-ou-id> --regions us-east-1
+#
+# StackSets do not deploy to the management account itself; there finAgent uses its own role.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: finAgent read-only role for unused resource scanning
+Parameters:
+  ManagementAccountId:
+    Type: String
+    Description: Account where finAgent runs (the payer / management account)
+  ScannerRoleName:
+    Type: String
+    Default: finagent-readonly
+    Description: Name of the finAgent role in the management account allowed to assume this role
+  RoleName:
+    Type: String
+    Default: FinAgentReadOnly
+  ExternalId:
+    Type: String
+    Default: ""
+    Description: Optional external ID (set the same value in resource_scan.external_id)
+Conditions:
+  HasExternalId: !Not [!Equals [!Ref ExternalId, ""]]
+Resources:
+  FinAgentReadOnlyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${ManagementAccountId}:role/${ScannerRoleName}
+            Action: sts:AssumeRole
+            Condition: !If
+              - HasExternalId
+              - StringEquals: {sts:ExternalId: !Ref ExternalId}
+              - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: finagent-unused-resource-scan
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeSnapshots
+                  - ec2:DescribeImages
+                  - ec2:DescribeInstances
+                  - ec2:DescribeAddresses
+                  - ec2:DescribeNatGateways
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DescribeTargetGroups
+                  - elasticloadbalancing:DescribeTargetHealth
+                  - rds:DescribeDBInstances
+                  - elasticache:DescribeCacheClusters
+                  - dynamodb:ListTables
+                  - dynamodb:DescribeTable
+                  - lambda:ListFunctions
+                  - logs:DescribeLogGroups
+                  - cloudwatch:GetMetricData
+                Resource: "*"
